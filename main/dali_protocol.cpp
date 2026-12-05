@@ -616,11 +616,18 @@ bool parse_dali_action(char *text,
     }
 
     if (std::strcmp(text, "off") == 0) {
-        set_single_frame_plan(plan, target, true, 0x00);
+        //set_single_frame_plan(plan, target, true, 0x00); Old 
+        // Плавное гашение: DAPC level 0 (is_command = false),
+        // светильник применяет свой настроенный fade time.
+        set_single_frame_plan(plan, target, false, 0);
         return true;
     }
     if (std::strcmp(text, "on") == 0) {
-        set_single_frame_plan(plan, target, false, 254);
+        //set_single_frame_plan(plan, target, false, 254); Old
+        // Восстановление последнего состояния: GO_TO_LAST_ACTIVE_LEVEL (0x0A),
+        // это команда (is_command = true). Яркость и цветовая температура
+        // восстанавливаются самим светильником.
+        set_single_frame_plan(plan, target, true, 0x0A);
         return true;
     }
     if (std::strcmp(text, "max") == 0) {
@@ -1047,7 +1054,13 @@ void dali_describe_frame(const dali_frame_event_t &frame, dali_frame_description
     if ((address_byte & 0x01) == 0) {
         description->has_level = true;
         description->level = command_byte;
-        set_command_name(description, "DAPC");
+        //set_command_name(description, "DAPC"); Old
+        // DAPC с уровнем 0 — это фактически "выключение", покажем красиво
+        if (command_byte == 0) {
+            set_command_name(description, "OFF");
+        } else {
+            set_command_name(description, "DAPC");
+        }
 
         if ((address_byte & 0x80) == 0) {
             set_address_metadata(description,

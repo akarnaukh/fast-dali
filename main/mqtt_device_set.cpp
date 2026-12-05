@@ -365,6 +365,29 @@ bool build_white_command(const parsed_topic_t &topic, const uint8_t *values, mqt
 
 }  // namespace
 
+void build_on_off_command(const parsed_topic_t &topic, bool is_on, mqtt_device_set_command_t *command)
+{
+    command->kind = mqtt_device_set_command_kind_t::Frames;
+    std::snprintf(command->command_text,
+                  sizeof(command->command_text),
+                  "%s %u -> %s",
+                  target_text(topic.kind),
+                  static_cast<unsigned>(topic.address),
+                  is_on ? "on" : "off");
+
+    if (is_on) {
+        // ВКЛЮЧЕНИЕ: команда GO_TO_LAST_ACTIVE_LEVEL (0x0A).
+        // Это именно команда, поэтому is_command = true.
+        // Для адреса 4: (4 << 1) | 1 = 0x09. Итоговый кадр: 09 0A
+        append_frame(command, command_address_byte(topic.kind, topic.address, true), 0x0A);
+    } else {
+        // ВЫКЛЮЧЕНИЕ: DAPC с уровнем 0 для плавного гашения (с учетом fade time).
+        // Это установка уровня, а не команда, поэтому is_command = false.
+        // Для адреса 4: (4 << 1) | 0 = 0x08. Итоговый кадр: 08 00
+        append_frame(command, command_address_byte(topic.kind, topic.address, false), 0x00);
+    }
+}
+
 void mqtt_device_set_build_command(const char *root_topic,
                                    const char *topic,
                                    int topic_len,
@@ -409,7 +432,9 @@ void mqtt_device_set_build_command(const char *root_topic,
     if (std::strcmp(parsed.state, "brightness_set") != 0 &&
         std::strcmp(parsed.state, "color_temperature_set") != 0 &&
         std::strcmp(parsed.state, "rgb_set") != 0 &&
-        std::strcmp(parsed.state, "white_set") != 0) {
+        std::strcmp(parsed.state, "white_set") != 0 &&
+        std::strcmp(parsed.state, "on") != 0 &&
+        std::strcmp(parsed.state, "off") != 0) {
         if (ends_with(parsed.state, "_set")) {
             set_invalid(result, "Unsupported device/group set topic");
         }
@@ -423,8 +448,20 @@ void mqtt_device_set_build_command(const char *root_topic,
         return;
     }
 
-    if (!copy_slice(payload_text, sizeof(payload_text), payload, payload_len)) {
-        set_invalid(result, "Set payload is too long");
+    // Для on/off payload не обязателен (иногда MQTT присылает nullptr или пустую строку)
+    if (std::strcmp(parsed.state, "on") == 0 || std::strcmp(parsed.state, "off") == 0) {
+        payload_text[0] = '\0';
+    } else {
+        if (!copy_slice(payload_text, sizeof(payload_text), payload, payload_len)) {
+            set_invalid(result, "Set payload is too long or missing");
+            return;
+        }
+    }
+
+    // Обработка команд включения и выключения
+    if (std::strcmp(parsed.state, "on") == 0 || std::strcmp(parsed.state, "off") == 0) {
+        build_on_off_command(parsed, std::strcmp(parsed.state, "on") == 0, &result->command);
+        result->status = mqtt_device_set_status_t::Ready;
         return;
     }
 
