@@ -14,25 +14,25 @@ menu "Sniffer Configuration"
 
     config MQTT_BROKER_ADDRESS
         string "MQTT broker address"
-        default ""
+        default "mqtt://192.168.1.10"
         help
             Broker host or URI. Leave empty to disable MQTT integration.
     
     config MQTT_BROKER_PORT
         int "MQTT broker port"
-        default 21883
+        default 1883
         help
             MQTT broker port. Used if not explicitly specified in the broker address.
 
     config MQTT_BROKER_USERNAME
         string "MQTT broker username"
-        default "dali"
+        default ""
         help
             MQTT broker username. Leave empty if authentication is not required.
 
     config MQTT_BROKER_PASSWORD
         string "MQTT broker password"
-        default "S186bB131"
+        default ""
         help
             MQTT broker password. Leave empty if authentication is not required.
 
