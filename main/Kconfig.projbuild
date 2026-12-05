@@ -1,0 +1,67 @@
+menu "Sniffer Configuration"
+
+    config WIFI_SSID
+        string "Wi-Fi SSID"
+        default ""
+        help
+            Wi-Fi network name for the station connection.
+
+    config WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+        help
+            Wi-Fi password for the station connection.
+
+    config MQTT_BROKER_ADDRESS
+        string "MQTT broker address"
+        default ""
+        help
+            Broker host or URI. Leave empty to disable MQTT integration.
+    
+    config MQTT_BROKER_PORT
+        int "MQTT broker port"
+        default 21883
+        help
+            MQTT broker port. Used if not explicitly specified in the broker address.
+
+    config MQTT_BROKER_USERNAME
+        string "MQTT broker username"
+        default "dali"
+        help
+            MQTT broker username. Leave empty if authentication is not required.
+
+    config MQTT_BROKER_PASSWORD
+        string "MQTT broker password"
+        default "S186bB131"
+        help
+            MQTT broker password. Leave empty if authentication is not required.
+
+    config MQTT_CUSTOM_ID
+        string "MQTT custom id"
+        default "A"
+        help
+            MQTT root suffix used to form the topic tree dali/<custom_id>.
+
+    config DALI_RX_PIN
+        int "DALI RX GPIO Pin"
+        default 14
+        range 0 39
+        help
+            GPIO pin number used for receiving DALI bus samples.
+
+    config DALI_TX_PIN
+        int "DALI TX GPIO Pin"
+        default 17
+        range 0 39
+        help
+            GPIO pin number used for keeping the DALI transceiver output released.
+
+    config DALI_STATUS_HEARTBEAT_SECONDS
+        int "DALI status heartbeat interval"
+        default 0
+        range 0 86400
+        help
+            Interval in seconds for periodically sending QUERY_STATUS to all saved devices.
+            Set to 0 to disable periodic status polling.
+
+endmenu
