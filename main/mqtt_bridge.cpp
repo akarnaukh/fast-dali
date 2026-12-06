@@ -517,3 +517,25 @@ void mqtt_bridge_publish_dali_frame(const dali_frame_event_t &frame, const dali_
     publish_json(topic, root);
     cJSON_Delete(root);
 }
+
+void mqtt_bridge_publish_device_status(uint8_t address, uint8_t status)
+{
+    if (!s_enabled || !s_connected || s_client == nullptr || address > 63) {
+        return;
+    }
+
+    char topic[kTopicBufferSize] = {};
+    const int topic_length = std::snprintf(topic,
+                                           sizeof(topic),
+                                           "%s/device/%u/status",
+                                           s_root_topic,
+                                           static_cast<unsigned>(address));
+    if (topic_length < 0 || static_cast<size_t>(topic_length) >= sizeof(topic)) {
+        ESP_LOGW(kTag, "Device status topic is too long for device %u", static_cast<unsigned>(address));
+        return;
+    }
+
+    char payload[4] = {};
+    std::snprintf(payload, sizeof(payload), "%u", static_cast<unsigned>(status));
+    esp_mqtt_client_publish(s_client, topic, payload, 0, 0, 1);
+}

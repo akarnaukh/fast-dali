@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "mqtt_bridge.h"
+#include "esp_timer.h"
 
 namespace {
 
@@ -48,6 +49,7 @@ struct pending_reply_context_t {
     size_t match_count;
     uint8_t color_temperature_high;
     rgbw_channel_t rgbw_channel;
+    uint32_t query_time_ms; // <--- Таймаут ожидания ответа
 };
 
 struct dt8_temporary_rgbw_context_t {
@@ -163,6 +165,8 @@ void record_pending_reply(pending_reply_kind_t kind,
     s_pending_reply.color_temperature_high = color_temperature_high;
     s_pending_reply.rgbw_channel = rgbw_channel;
     s_pending_reply.kind = kind;
+    // Запоминаем время запроса в миллисекундах
+    s_pending_reply.query_time_ms = esp_timer_get_time() / 1000;
 }
 
 esp_err_t find_brightness_devices_for_description(const dali_frame_description_t &description,
@@ -391,6 +395,28 @@ void remember_query_actual_level_target(const dali_frame_description_t &descript
 
 void remember_query_status_target(const dali_frame_description_t &description)
 {
+    // === ПРОВЕРКА НА ЛОЖНЫЙ ТАЙМАУТ ===
+    // === НОВОЕ: Детектор "мертвого" устройства ===
+    // Если мы уже находимся в состоянии ожидания ответа на QUERY_STATUS,
+    // значит предыдущий запрос остался без ответа (устройство не ответило вовремя).
+    if (s_pending_reply.kind == pending_reply_kind_t::Status) {
+        uint32_t now_ms = esp_timer_get_time() / 1000;
+        
+        // Если прошло МЕНЬШЕ 50 мс, ответ, скорее всего, просто в очереди.
+        // Не считаем устройство мертвым, чтобы избежать "мигания" 255.
+        // Настоящий сбой будет обнаружен позже, когда пройдет >50 мс.
+        if (now_ms - s_pending_reply.query_time_ms > 50) {
+            // Публикуем код 255 (OFFLINE) для всех устройств из предыдущего запроса
+            for (size_t i = 0; i < s_pending_reply.match_count; ++i) {
+                mqtt_bridge_publish_device_status(s_pending_reply.matches[i].address, 255);
+            }
+        }
+        
+        // В любом случае очищаем старое состояние для нового запроса
+        clear_pending_reply();
+    }
+    // ===================================
+    
     size_t match_count = 0;
     devices_api_device_match_t matches[kMaxDeviceMatches] = {};
     const esp_err_t err = find_devices_for_description(description, matches, kMaxDeviceMatches, &match_count);
@@ -488,6 +514,11 @@ void publish_pending_reply(const dali_frame_event_t &frame)
     case pending_reply_kind_t::Status: {
         devices_api_device_match_t turned_on_matches[kMaxDeviceMatches] = {};
         size_t turned_on_match_count = 0;
+        // Добавим топик в каждое устройство о его статусе
+        for (size_t i = 0; i < s_pending_reply.match_count; ++i) {
+            mqtt_bridge_publish_device_status(s_pending_reply.matches[i].address, value);
+        }
+
         update_status_matches(s_pending_reply.matches,
                               s_pending_reply.match_count,
                               status_from_query_status_reply(value),

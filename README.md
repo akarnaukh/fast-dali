@@ -1,4 +1,4 @@
-# Fast Dali
+# Fast Dali (Fork https://github.com/rydikov/fast-dali)
 
 Проект позволяет с помощью `ESP32` и существующей DALI сети сделать:
 * Интеграцию с Home Assistant по MQTT 
@@ -7,10 +7,29 @@
 
 Особенностью является – быстрая обратная связь о состоянии устройств на шине.
 
+## Добавленно / Изменено
+
+* Имя пользователи, пароль и порт MQTT
+* Изменены команды on / off (Плавное выключение и возврат к перыдущему состоянию при включении)
+* Добавлена команда rawt (Send Twice) для двойной оправки (в подсказки и help не добавлял)
+* Добавлены топики для on / off `dali/<custom_id>/device/<address>/on` или `dali/<custom_id>/device/<address>/off`
+* Добавлен topic MQTT `dali/<custom_id>/event/input` для 24bit пакетов, события кнопок на шине
+* Добавлен topic MQTT `dali/<custom_id>/device/<address>/status` для вывода статуса светильника, в 10 формате, 255 если нет ответа
+```js
+    raw: status,
+    driver_failure: (status >> 0) & 1,        // Bit 0: Control Gear Failure (неисправность драйвера)
+    lamp_failure: (status >> 1) & 1,          // Bit 1: Lamp Failure (неисправность лампы/модуля)
+    is_on: (status >> 2) & 1,                 // Bit 2: Lamp On (светильник включён)
+    limit_error: (status >> 3) & 1,           // Bit 3: Limit Error (ошибка выхода за MIN/MAX)
+    fade_running: (status >> 4) & 1,          // Bit 4: Fade Running (идёт плавное изменение яркости)
+    reset_state: (status >> 5) & 1,           // Bit 5: Reset State (устройство в заводском сбросе)
+    missing_short_address: (status >> 6) & 1, // Bit 6: Missing Short Address (нет короткого адреса)
+    power_cycle_seen: (status >> 7) & 1       // Bit 7: Power Cycle Seen (была перезагрузка по питанию)
+```
+
 ## Как это работает
 
 ESP32 мониторит DALI-трафик и публикует состояние (brightness, color_temperature, rgb) устройств в MQTT.
-
 
 Для получения состояния используются следующие топики:
 * `dali/<custom_id>/device/<address>/brightness` - `0..254`;

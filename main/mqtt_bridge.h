@@ -18,3 +18,4 @@ void mqtt_bridge_publish_device_color_temperature(uint8_t address, uint32_t kelv
 void mqtt_bridge_publish_device_rgb(uint8_t address, uint8_t red, uint8_t green, uint8_t blue);
 void mqtt_bridge_publish_device_white(uint8_t address, uint8_t level);
 void mqtt_bridge_publish_dali_frame(const dali_frame_event_t &frame, const dali_frame_description_t &description);
+void mqtt_bridge_publish_device_status(uint8_t address, uint8_t status);

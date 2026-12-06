@@ -889,12 +889,31 @@ bool dali_build_tx_plan(const char *command_text, dali_tx_plan_t *plan, char *er
     dali_target_t target = {};
     DaliCommandMode mode = DaliCommandMode::Targeted;
 
+    // 1. Добавляем переменную-флаг
+    bool send_twice = false;
+
+    // 2. Определяем режим и флаг
     if (std::strcmp(target_text, "raw") == 0) {
         mode = DaliCommandMode::Raw;
+    } else if (std::strcmp(target_text, "rawt") == 0) {
+        mode = DaliCommandMode::Raw;
+        send_twice = true; // <-- Включаем флаг для rawt
     }
 
+    // 3. Ваша правильная замена:
     if (mode == DaliCommandMode::Raw) {
-        return parse_raw_action(action_text, plan, error_text, error_text_size);
+        if (!parse_raw_action(action_text, plan, error_text, error_text_size)) {
+            return false;
+        }
+        
+        // === ДОБАВИТЬ ДУБЛИРОВАНИЕ КАДРА ===
+        if (send_twice && plan->frame_count == 1) {
+            plan->frames[1] = plan->frames[0];
+            plan->frame_count = 2;
+        }
+        // ====================================
+        
+        return true;
     }
 
     if (!parse_dali_target(target_text, &target)) {
