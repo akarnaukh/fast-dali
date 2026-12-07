@@ -395,27 +395,9 @@ void remember_query_actual_level_target(const dali_frame_description_t &descript
 
 void remember_query_status_target(const dali_frame_description_t &description)
 {
-    // === ПРОВЕРКА НА ЛОЖНЫЙ ТАЙМАУТ ===
-    // === НОВОЕ: Детектор "мертвого" устройства ===
-    // Если мы уже находимся в состоянии ожидания ответа на QUERY_STATUS,
-    // значит предыдущий запрос остался без ответа (устройство не ответило вовремя).
-    if (s_pending_reply.kind == pending_reply_kind_t::Status) {
-        uint32_t now_ms = esp_timer_get_time() / 1000;
-        
-        // Если прошло МЕНЬШЕ 50 мс, ответ, скорее всего, просто в очереди.
-        // Не считаем устройство мертвым, чтобы избежать "мигания" 255.
-        // Настоящий сбой будет обнаружен позже, когда пройдет >50 мс.
-        if (now_ms - s_pending_reply.query_time_ms > 50) {
-            // Публикуем код 255 (OFFLINE) для всех устройств из предыдущего запроса
-            for (size_t i = 0; i < s_pending_reply.match_count; ++i) {
-                mqtt_bridge_publish_device_status(s_pending_reply.matches[i].address, 255);
-            }
-        }
-        
-        // В любом случае очищаем старое состояние для нового запроса
-        clear_pending_reply();
-    }
-    // ===================================
+    // Старая проверка на pending Status больше не нужна,
+    // так как dali_state_sync_is_idle() гарантирует, что
+    // предыдущий запрос уже завершён к моменту вызова этой функции.
     
     size_t match_count = 0;
     devices_api_device_match_t matches[kMaxDeviceMatches] = {};
@@ -911,4 +893,27 @@ void dali_state_sync_handle_frame(const dali_frame_event_t &frame, const dali_fr
     if (description_command_is(description, "DT8_SET_COLOUR_TEMP_TC")) {
         publish_target_color_temperature(description);
     }
+}
+
+   bool dali_state_sync_is_idle(void)
+{
+    // Если нет ожидающего ответа — мы свободны
+    if (s_pending_reply.kind == pending_reply_kind_t::None) {
+        return true;
+    }
+    
+    // Если запрос был отправлен больше 100 мс назад, считаем его "потерянным"
+    // и принудительно очищаем состояние
+    uint32_t now_ms = esp_timer_get_time() / 1000;
+    if (now_ms - s_pending_reply.query_time_ms > 100) {
+        // Публикуем 255 для всех ожидающих устройств
+        for (size_t i = 0; i < s_pending_reply.match_count; ++i) {
+            mqtt_bridge_publish_device_status(s_pending_reply.matches[i].address, 255);
+        }
+        clear_pending_reply();
+        return true;
+    }
+    
+    // Всё ещё ждём ответ
+    return false;
 }

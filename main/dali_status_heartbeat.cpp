@@ -20,7 +20,6 @@ namespace {
 constexpr const char *kTag = "dali_status_heartbeat";
 constexpr size_t kMaxDeviceMatches = 64;
 constexpr uint8_t kDaliQueryStatus = 0x90;
-constexpr TickType_t kDaliReplyWaitAfterQueryTicks = pdMS_TO_TICKS(25);
 constexpr uint32_t kHeartbeatTaskStackSize = 4096;
 constexpr UBaseType_t kHeartbeatTaskPriority = 5;
 
@@ -42,20 +41,35 @@ void heartbeat_task(void *arg)
         for (size_t i = 0; i < match_count; ++i) {
             const uint8_t address_byte = static_cast<uint8_t>((matches[i].address << 1) | 0x01);
 
-            dali_state_sync_expect_status_reply(matches[i].address);
+            // === ИЗМЕНЕНИЕ 1: Ждем завершения предыдущего запроса ===
+            // Если предыдущее устройство не ответило, is_idle() сам опубликует 255 
+            // и очистит состояние через 100 мс, разрешив продолжить цикл.
+            while (!dali_state_sync_is_idle()) {
+                vTaskDelay(pdMS_TO_TICKS(5)); // Проверяем каждые 5 мс
+            }
+            // ==========================================================
+
+            // Отправляем запрос текущему устройству
             const esp_err_t send_err = dali_sniffer_send_frame(address_byte, kDaliQueryStatus);
             if (send_err != ESP_OK) {
                 ESP_LOGW(kTag,
                          "Failed to send heartbeat QUERY_STATUS for device %u: %s",
                          static_cast<unsigned>(matches[i].address),
                          esp_err_to_name(send_err));
-                dali_state_sync_clear_expected_reply();
+                
+                // Если отправка не удалась, вручную очищаем состояние, 
+                // чтобы не заблокировать цикл навсегда
+                dali_state_sync_clear_expected_reply(); 
                 continue;
             }
 
-            vTaskDelay(kDaliReplyWaitAfterQueryTicks);
+            // === ИЗМЕНЕНИЕ 2: Короткая техническая пауза ===
+            // Оставляем небольшую паузу (15 мс) для стабильности шины, 
+            // но главный контроль теперь осуществляет is_idle() в начале следующей итерации.
+            vTaskDelay(pdMS_TO_TICKS(15));
         }
 
+        // Пауза перед следующим полным кругом опроса всех устройств
         vTaskDelay(heartbeat_ticks);
     }
 }
