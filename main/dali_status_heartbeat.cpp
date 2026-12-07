@@ -23,13 +23,28 @@ constexpr uint8_t kDaliQueryStatus = 0x90;
 constexpr uint32_t kHeartbeatTaskStackSize = 4096;
 constexpr UBaseType_t kHeartbeatTaskPriority = 5;
 
+// === НОВОЕ: переменная в рантайме, управляемая через MQTT ===
+// 0 = heartbeat остановлен, >0 = интервал в секундах
+volatile uint32_t s_heartbeat_interval_seconds = CONFIG_DALI_STATUS_HEARTBEAT_SECONDS;
+// =============================================================
+
 void heartbeat_task(void *arg)
 {
     (void)arg;
 
-    const TickType_t heartbeat_ticks = pdMS_TO_TICKS(CONFIG_DALI_STATUS_HEARTBEAT_SECONDS * 1000U);
-
     while (true) {
+        // === НОВОЕ: Проверяем текущий интервал в каждой итерации ===
+        uint32_t current_interval = s_heartbeat_interval_seconds;
+        
+        if (current_interval == 0) {
+            // Heartbeat остановлен — просто спим и периодически проверяем флаг
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
+        }
+        // =============================================================
+
+        const TickType_t heartbeat_ticks = pdMS_TO_TICKS(current_interval * 1000U);
+
         devices_api_device_match_t matches[kMaxDeviceMatches] = {};
         size_t match_count = 0;
         const esp_err_t find_err =
@@ -41,35 +56,24 @@ void heartbeat_task(void *arg)
         for (size_t i = 0; i < match_count; ++i) {
             const uint8_t address_byte = static_cast<uint8_t>((matches[i].address << 1) | 0x01);
 
-            // === ИЗМЕНЕНИЕ 1: Ждем завершения предыдущего запроса ===
-            // Если предыдущее устройство не ответило, is_idle() сам опубликует 255 
-            // и очистит состояние через 100 мс, разрешив продолжить цикл.
+            // Ждем завершения предыдущего запроса
             while (!dali_state_sync_is_idle()) {
-                vTaskDelay(pdMS_TO_TICKS(5)); // Проверяем каждые 5 мс
+                vTaskDelay(pdMS_TO_TICKS(5));
             }
-            // ==========================================================
 
-            // Отправляем запрос текущему устройству
             const esp_err_t send_err = dali_sniffer_send_frame(address_byte, kDaliQueryStatus);
             if (send_err != ESP_OK) {
                 ESP_LOGW(kTag,
                          "Failed to send heartbeat QUERY_STATUS for device %u: %s",
                          static_cast<unsigned>(matches[i].address),
                          esp_err_to_name(send_err));
-                
-                // Если отправка не удалась, вручную очищаем состояние, 
-                // чтобы не заблокировать цикл навсегда
-                dali_state_sync_clear_expected_reply(); 
+                dali_state_sync_clear_expected_reply();
                 continue;
             }
 
-            // === ИЗМЕНЕНИЕ 2: Короткая техническая пауза ===
-            // Оставляем небольшую паузу (15 мс) для стабильности шины, 
-            // но главный контроль теперь осуществляет is_idle() в начале следующей итерации.
             vTaskDelay(pdMS_TO_TICKS(15));
         }
 
-        // Пауза перед следующим полным кругом опроса всех устройств
         vTaskDelay(heartbeat_ticks);
     }
 }
@@ -78,12 +82,9 @@ void heartbeat_task(void *arg)
 
 esp_err_t dali_status_heartbeat_start(void)
 {
-    if (CONFIG_DALI_STATUS_HEARTBEAT_SECONDS <= 0) {
-        ESP_LOGI(kTag, "DALI status heartbeat is disabled");
-        return ESP_OK;
-    }
-
-    ESP_LOGI(kTag, "Starting DALI status heartbeat every %d seconds", CONFIG_DALI_STATUS_HEARTBEAT_SECONDS);
+    ESP_LOGI(kTag, "Starting DALI status heartbeat task (initial interval: %d seconds)", 
+             CONFIG_DALI_STATUS_HEARTBEAT_SECONDS);
+             
     if (xTaskCreate(heartbeat_task,
                     "dali_hb",
                     kHeartbeatTaskStackSize,
@@ -95,3 +96,20 @@ esp_err_t dali_status_heartbeat_start(void)
 
     return ESP_OK;
 }
+
+// === НОВЫЕ ФУНКЦИИ УПРАВЛЕНИЯ ===
+void dali_status_heartbeat_set_interval(uint32_t seconds)
+{
+    s_heartbeat_interval_seconds = seconds;
+    if (seconds == 0) {
+        ESP_LOGI(kTag, "Heartbeat STOPPED via MQTT");
+    } else {
+        ESP_LOGI(kTag, "Heartbeat interval set to %u seconds via MQTT", (unsigned)seconds);
+    }
+}
+
+uint32_t dali_status_heartbeat_get_interval(void)
+{
+    return s_heartbeat_interval_seconds;
+}
+// ==================================

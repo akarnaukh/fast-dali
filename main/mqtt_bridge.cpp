@@ -1,4 +1,5 @@
 #include "mqtt_bridge.h"
+#include "dali_status_heartbeat.h"
 
 #include <cinttypes>
 #include <cstdio>
@@ -49,6 +50,7 @@ char s_command_execute_topic[kTopicBufferSize] = {};
 char s_device_set_topic[kTopicBufferSize] = {};
 char s_group_set_topic[kTopicBufferSize] = {};
 char s_broker_uri[kBrokerUriSize] = {};
+char s_heartbeat_set_topic[kTopicBufferSize] = {};
 
 bool set_topic(char *buffer, size_t buffer_size, const char *suffix)
 {
@@ -70,6 +72,12 @@ bool build_topics()
     if (root_length < 0 || static_cast<size_t>(root_length) >= sizeof(s_root_topic)) {
         return false;
     }
+
+    char system_topic[kTopicBufferSize] = {};
+    if (!set_topic(system_topic, sizeof(system_topic), "/system/heartbeat_set")) {
+        return false;
+    }
+    std::snprintf(s_heartbeat_set_topic, sizeof(s_heartbeat_set_topic), "%s", system_topic);
 
     return set_topic(s_status_topic, sizeof(s_status_topic), "/status") &&
            set_topic(s_command_request_topic, sizeof(s_command_request_topic), "/event/command/request") &&
@@ -234,6 +242,7 @@ void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event
         esp_mqtt_client_subscribe(s_client, s_command_execute_topic, 0);
         esp_mqtt_client_subscribe(s_client, s_device_set_topic, 0);
         esp_mqtt_client_subscribe(s_client, s_group_set_topic, 0);
+        esp_mqtt_client_subscribe(s_client, s_heartbeat_set_topic, 0);
         mqtt_bridge_publish_status();
         break;
     case MQTT_EVENT_DISCONNECTED:
@@ -241,6 +250,22 @@ void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event
         ESP_LOGW(kTag, "Disconnected from broker");
         break;
     case MQTT_EVENT_DATA:
+        // === НОВОЕ: Обработка heartbeat_set ===
+        if (event->topic_len == static_cast<int>(std::strlen(s_heartbeat_set_topic)) &&
+            std::strncmp(event->topic, s_heartbeat_set_topic, event->topic_len) == 0) {
+            if (event->current_data_offset == 0 && event->data_len == event->total_data_len) {
+                char payload_text[16] = {};
+                size_t copy_len = event->data_len < sizeof(payload_text) - 1 ? event->data_len : sizeof(payload_text) - 1;
+                std::memcpy(payload_text, event->data, copy_len);
+                payload_text[copy_len] = '\0';
+                
+                char *end = nullptr;
+                unsigned long seconds = std::strtoul(payload_text, &end, 10);
+                dali_status_heartbeat_set_interval(static_cast<uint32_t>(seconds));
+            }
+            break;
+        }
+        // ======================================
         if (event->topic_len == static_cast<int>(std::strlen(s_command_execute_topic)) &&
             std::strncmp(event->topic, s_command_execute_topic, event->topic_len) == 0) {
             if (event->current_data_offset != 0 || event->data_len != event->total_data_len) {
