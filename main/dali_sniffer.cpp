@@ -659,6 +659,12 @@ private:
                 frame.data = (static_cast<uint32_t>(decoded_data[0]) << 16) |
                              (static_cast<uint32_t>(decoded_data[1]) << 8) |
                              decoded_data[2];
+            } else if (bit_length == 9) {
+                // Коллизия на шине - публикуем как специальное событие
+                frame.data = 0xFF; // Интерпретируем как ответ FF
+                frame.is_backward_frame = true;
+                frame.length = 8;
+                ESP_LOGI(kTag, "DALI collision detected, treating as 0xFF reply");
             } else {
                 ESP_LOGW(kTag, "Ignoring DALI frame with unsupported length: %u", bit_length);
                 continue;

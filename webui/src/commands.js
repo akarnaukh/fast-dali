@@ -3,7 +3,8 @@ const TARGET_LINES = [
   '* `group <n>` - группа `0..15`;',
   '* `all` - broadcast-команда;',
   '* `broadcast` - то же, что `all`;',
-  '* `raw` - low-level режим для отправки сырого forward DALI-кадра.'
+  '* `raw` - low-level режим для отправки сырого forward DALI-кадра.',
+  '* `rawt` - low-level twice режим для отправки сырого forward DALI-кадра с повтором.'
 ];
 
 const DT8_LINES = [
@@ -41,7 +42,7 @@ const ACTION_LINES = [
   '* `remove scene <0..15>` - удалить сохранённую сцену;',
   '* `ct <kelvin>K` - установить цветовую температуру в Kelvin; только для DT8-совместимых control gear;',
   '* `rgb <r> <g> <b>` - установить RGB-цвет значениями `0..255`; только для DT8-совместимых control gear;',
-  '* для `raw`: `<byte1> <byte2>` или `<byte1> <byte2> <byte3>` - отправить сырой 16- или 24-битный DALI forward frame в hex-формате.'
+  '* для `raw` и `rawt`: `<byte1> <byte2>` или `<byte1> <byte2> <byte3>` - отправить сырой 16- или 24-битный DALI forward frame в hex-формате.'
 ];
 
 const EXAMPLE_LINES = [
@@ -147,6 +148,8 @@ const ROOT_CANDIDATES = [
   'raw',
   'raw -> ',
   'raw -> FF 00',
+  'rawt',
+  'rawt -> ',
   'help'
 ];
 
