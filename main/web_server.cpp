@@ -172,6 +172,7 @@ esp_err_t ws_send_json(httpd_handle_t server, int fd, const char *json)
         .type = HTTPD_WS_TYPE_TEXT,
         .payload = reinterpret_cast<uint8_t *>(const_cast<char *>(json)),
         .len = std::strlen(json),
+        .left_len = 0 
     };
 
     return httpd_ws_send_data(server, fd, &frame);
@@ -190,6 +191,7 @@ esp_err_t ws_send_message(httpd_req_t *req, const char *text)
         .type = HTTPD_WS_TYPE_TEXT,
         .payload = reinterpret_cast<uint8_t *>(payload),
         .len = std::strlen(payload),
+        .left_len = 0 
     };
 
     const esp_err_t err = httpd_ws_send_frame(req, &response);
@@ -348,6 +350,7 @@ esp_err_t ws_handler(httpd_req_t *req)
         .type = HTTPD_WS_TYPE_TEXT,
         .payload = reinterpret_cast<uint8_t *>(ack),
         .len = std::strlen(ack),
+        .left_len = 0 
     };
 
     err = httpd_ws_send_frame(req, &response);
