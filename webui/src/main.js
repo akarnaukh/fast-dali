@@ -1,3 +1,4 @@
+import { initDeviceScan } from './device-scan';
 import './styles.css';
 
 import { getAutocompleteSuggestion, getHelpHtml, isHelpCommand } from './commands.js';
@@ -212,6 +213,8 @@ function initDevices() {
   }
 
   isDevicesInitialized = true;
+
+  initDeviceScan(document.getElementById('scan-devices'), document.getElementById('scan-status'), fetchDevices);
 
   for (let i = 0; i <= 63; i += 1) {
     deviceAddressEl.appendChild(createNumberOption(i));

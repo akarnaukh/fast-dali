@@ -83,6 +83,10 @@ body {
   gap: 8px;
 }
 
+.devices-page .topbar {
+  flex-wrap: wrap;
+}
+
 .nav-button {
   min-height: 36px;
   min-width: 44px;

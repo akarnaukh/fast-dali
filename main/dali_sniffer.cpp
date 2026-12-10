@@ -1,5 +1,6 @@
 #include "dali_sniffer.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cinttypes>
 
@@ -10,6 +11,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "sdkconfig.h"
 
 namespace {
@@ -498,17 +500,23 @@ public:
         return event_queue_;
     }
 
-    void publish_frame_event(const dali_frame_event_t &frame)
+    void publish_frame_event(dali_frame_event_t frame)
     {
+        frame.scan_frame = scanning_.load();
         if (event_queue_ != nullptr) {
             xQueueSend(event_queue_, &frame, 0);
         }
     }
 
-    esp_err_t send_raw_frame(const dali_tx_frame_t &tx_frame)
+    esp_err_t send_raw_frame(const dali_tx_frame_t &tx_frame, bool capture_reply = false)
     {
         if (tx_frame.bit_length != 16 && tx_frame.bit_length != 24) {
             return ESP_ERR_INVALID_ARG;
+        }
+        
+        if (capture_reply) {
+            xQueueReset(reply_queue_);
+            awaiting_reply_.store(true);
         }
 
         const uint8_t byte_length = static_cast<uint8_t>(tx_frame.bit_length / 8);
@@ -543,6 +551,7 @@ public:
                     ESP_LOGW(kTag,
                              "DALI TX collision on %u-bit frame",
                              static_cast<unsigned>(tx_frame.bit_length));
+                             awaiting_reply_.store(false);
                     break;
                 }
 
@@ -560,12 +569,13 @@ public:
                     .data = frame_value,
                     .length = tx_frame.bit_length,
                     .is_backward_frame = false,
+                    .scan_frame = false,
                 };
                 publish_frame_event(sent_frame);
                 return ESP_OK;
             }
         }
-
+        awaiting_reply_.store(false);
         return ESP_ERR_TIMEOUT;
     }
 
@@ -587,6 +597,68 @@ public:
         }
 
         return ESP_OK;
+    }
+
+    bool lock_tx()
+    {
+        return started_ && xSemaphoreTakeRecursive(tx_mutex_, 0) == pdTRUE;
+    }
+
+    void unlock_tx() { xSemaphoreGiveRecursive(tx_mutex_); }
+
+    esp_err_t begin_scan()
+    {
+        if (!lock_tx()) return ESP_ERR_INVALID_STATE;
+        scan_interrupted_.store(false);
+        scanning_.store(true);
+        // Let a reply to the previous transmitter finish before discovery starts.
+        vTaskDelay(pdMS_TO_TICKS(40));
+        return ESP_OK;
+    }
+
+    void end_scan()
+    {
+        awaiting_reply_.store(false);
+        scanning_.store(false);
+        unlock_tx();
+    }
+
+    esp_err_t query(uint8_t address, uint8_t opcode, uint8_t *reply, bool dt8)
+    {
+        if (address > 63 || reply == nullptr) return ESP_ERR_INVALID_ARG;
+        if (!lock_tx()) return ESP_ERR_INVALID_STATE;
+        esp_err_t err = scan_interrupted_.load() ? ESP_ERR_INVALID_RESPONSE : ESP_OK;
+        if (dt8 && err == ESP_OK) {
+            const dali_tx_frame_t enable = {16, {0xC1, 8, 0}};
+            err = send_raw_frame(enable);
+        }
+        if (err == ESP_OK) {
+            const dali_tx_frame_t frame = {16, {static_cast<uint8_t>((address << 1) | 1), opcode, 0}};
+            err = send_raw_frame(frame, true);
+        }
+        if (err == ESP_OK) {
+            dali_frame_event_t response = {};
+            const TickType_t reply_start = xTaskGetTickCount();
+            const TickType_t reply_window = pdMS_TO_TICKS(40);
+            if (xQueueReceive(reply_queue_, &response, reply_window) != pdTRUE) {
+                err = ESP_ERR_NOT_FOUND;
+            } else if (!response.is_backward_frame || response.length != 8) {
+                // Another controller transmitted: this reply cannot be attributed safely.
+                err = ESP_ERR_INVALID_RESPONSE;
+            } else {
+                *reply = static_cast<uint8_t>(response.data);
+                // Keep the reply window reserved, and reject multiple/interleaved frames.
+                const TickType_t elapsed = xTaskGetTickCount() - reply_start;
+                const TickType_t remaining = elapsed < reply_window ? reply_window - elapsed : 0;
+                if (xQueueReceive(reply_queue_, &response, remaining) == pdTRUE) {
+                    err = ESP_ERR_INVALID_RESPONSE;
+                }
+            }
+        }
+        if (scan_interrupted_.load()) err = ESP_ERR_INVALID_RESPONSE;
+        awaiting_reply_.store(false);
+        unlock_tx();
+        return err;
     }
 
 private:
@@ -680,6 +752,14 @@ private:
                 ESP_LOGI(kTag, "DALI reply: 0x%02" PRIX32, frame.data & 0xFF);
             }
 
+            if (self->scanning_.load() && !frame.is_backward_frame) {
+                self->scan_interrupted_.store(true);
+            }
+
+            if (self->awaiting_reply_.load()) {
+                xQueueSend(self->reply_queue_, &frame, 0);
+            }
+
             if (self->event_queue_ != nullptr) {
                 // Не блокируемся, чтобы sniffer не зависал под нагрузкой. Если очередь
                 // переполнится, кадр просто будет потерян, но приём продолжится.
@@ -692,6 +772,14 @@ private:
     gptimer_handle_t timer_{nullptr};
     TaskHandle_t sniffer_task_handle_{nullptr};
     QueueHandle_t event_queue_{nullptr};
+    StaticSemaphore_t tx_mutex_storage_{};
+    SemaphoreHandle_t tx_mutex_{xSemaphoreCreateRecursiveMutexStatic(&tx_mutex_storage_)};
+    StaticQueue_t reply_queue_storage_{};
+    uint8_t reply_queue_buffer_[4 * sizeof(dali_frame_event_t)]{};
+    QueueHandle_t reply_queue_{xQueueCreateStatic(4, sizeof(dali_frame_event_t), reply_queue_buffer_, &reply_queue_storage_)};
+    std::atomic_bool awaiting_reply_{false};
+    std::atomic_bool scanning_{false};
+    std::atomic_bool scan_interrupted_{false};
     bool started_{false};
 };
 
@@ -720,10 +808,23 @@ esp_err_t dali_sniffer_send_frame(uint8_t address_byte, uint8_t data_byte)
         .data = {address_byte, data_byte, 0},
     };
 
-    return service().send_raw_frame(frame);
+    if (!service().lock_tx()) return ESP_ERR_INVALID_STATE;
+    const esp_err_t err = service().send_raw_frame(frame);
+    service().unlock_tx();
+    return err;
 }
 
 esp_err_t dali_sniffer_send_frames(const dali_tx_frame_t *frames, size_t frame_count)
 {
-    return service().send_frames(frames, frame_count);
+    if (!service().lock_tx()) return ESP_ERR_INVALID_STATE;
+    const esp_err_t err = service().send_frames(frames, frame_count);
+    service().unlock_tx();
+    return err;
+}
+
+esp_err_t dali_sniffer_begin_scan(void) { return service().begin_scan(); }
+void dali_sniffer_end_scan(void) { service().end_scan(); }
+esp_err_t dali_sniffer_query(uint8_t address, uint8_t opcode, uint8_t *reply, bool dt8)
+{
+    return service().query(address, opcode, reply, dt8);
 }
