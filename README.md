@@ -32,10 +32,12 @@
 ESP32 мониторит DALI-трафик и публикует состояние (brightness, color_temperature, rgb) устройств в MQTT.
 
 Для получения состояния используются следующие топики:
+* `dali/<custom_id>/device/<address>/status`
 * `dali/<custom_id>/device/<address>/brightness` - `0..254`;
 * `dali/<custom_id>/group/<address>/color_temperature` - `2700..6500`;
 * `dali/<custom_id>/device/<address>/rgb` - `r,g,b`, значения `0..255`;
-* `dali/<custom_id>/group/<address>/white` - `w,a,f`, значения `0..255`.
+* `dali/<custom_id>/group/<address>/white` - `w,a,f`, значения `0..255`;
+* `dali/<custom_id>/event/input`.
 
 Для установки состояния предназначены MQTT топики с постфиксом `_set`, которые инициируют посылку DALI команд устройствам и группам:
 
@@ -111,7 +113,7 @@ ESP32 мониторит DALI-трафик и публикует состоян�
 Перед сборкой укажите целевой чип:
 
 ```bash
-idf.py set-target esp32-s3
+idf.py set-target esp32s3
 ```
 
 Откройте меню конфигурации:
