@@ -211,6 +211,12 @@ void broadcast_message(const dali_frame_event_t &frame)
 
     mqtt_bridge_publish_dali_frame(frame, description);
     
+    if (frame.scan_frame) {
+        dali_state_sync_clear_expected_reply();
+    } else {
+        dali_state_sync_handle_frame(frame, description);
+    }
+
     if (s_server == nullptr) {
         return;
     }
@@ -386,6 +392,16 @@ extern "C" esp_err_t web_server_start(void)
     devices_api_post_uri.method = HTTP_POST;
     devices_api_post_uri.handler = devices_api_post_handler;
 
+       httpd_uri_t scan_post_uri = {};
+    scan_post_uri.uri = "/api/devices/scan";
+    scan_post_uri.method = HTTP_POST;
+    scan_post_uri.handler = devices_api_scan_post_handler;
+
+    httpd_uri_t scan_get_uri = {};
+    scan_get_uri.uri = "/api/devices/scan";
+    scan_get_uri.method = HTTP_GET;
+    scan_get_uri.handler = devices_api_scan_get_handler;
+
     httpd_uri_t devices_api_put_uri = {};
     devices_api_put_uri.uri = "/api/devices/*";
     devices_api_put_uri.method = HTTP_PUT;
@@ -418,6 +434,8 @@ extern "C" esp_err_t web_server_start(void)
     }
 
     ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &ws_uri));
+    ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &scan_post_uri));
+    ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &scan_get_uri));
     ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &devices_api_get_uri));
     ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &devices_api_post_uri));
     ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &devices_api_put_uri));

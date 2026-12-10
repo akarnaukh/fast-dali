@@ -55,3 +55,6 @@ esp_err_t devices_api_find_rgbw_devices(const char *address_kind,
                                         devices_api_device_match_t *matches,
                                         size_t max_matches,
                                         size_t *match_count);
+
+esp_err_t devices_api_scan_post_handler(httpd_req_t *req);
+esp_err_t devices_api_scan_get_handler(httpd_req_t *req);

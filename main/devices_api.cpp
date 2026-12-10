@@ -4,6 +4,12 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <mutex>
+
+#include "dali_scan_probe.h"
+#include "dali_sniffer.h"
+#include "freertos/task.h"
+
 extern "C" {
 #include "cJSON.h"
 }
@@ -25,6 +31,21 @@ namespace {
 constexpr const char *kDevicesNamespace = "dali_devices";
 constexpr const char *kDeviceUriPrefix = "/api/devices/";
 constexpr size_t kMaxDeviceRequestSize = 1024;
+
+std::mutex s_storage_mutex;
+std::mutex s_scan_mutex;
+struct ScanState {
+    bool running = false;
+    bool started = false;
+    unsigned checked = 0;
+    unsigned found = 0;
+    unsigned added = 0;
+    unsigned existing = 0;
+    unsigned incomplete = 0;
+    const char *error = nullptr;
+};
+ScanState s_scan;
+
 
 // Представление устройства в NVS.
 typedef struct {
@@ -306,6 +327,86 @@ esp_err_t read_request_body(httpd_req_t *req, char *buffer, size_t buffer_size)
     return ESP_OK;
 }
 
+// Check and insert under the same lock as manual CRUD / live status updates.
+esp_err_t scan_store(uint8_t address, const dali_scan_device_t *discovered, bool *existing)
+{
+    const std::lock_guard<std::mutex> lock(s_storage_mutex);
+    nvs_handle_t handle = 0;
+    esp_err_t err = nvs_open(kDevicesNamespace, NVS_READWRITE, &handle);
+    if (err != ESP_OK) return err;
+    char key[8] = {};
+    device_key(address, key, sizeof(key));
+    size_t length = 0;
+    err = nvs_get_blob(handle, key, nullptr, &length);
+    *existing = err == ESP_OK;
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        err = ESP_OK;
+        if (discovered != nullptr) {
+            device_record_t record = {};
+            record.address = address;
+            // Status is a bitmap; reset/power-cycle flags are not lamp failures.
+            record.status = (discovered->status & 0x03) ? DEVICES_API_DEVICE_STATUS_FAILURE :
+                (discovered->status & 0x04) ? DEVICES_API_DEVICE_STATUS_ON : DEVICES_API_DEVICE_STATUS_OFF;
+            record.brightness = discovered->brightness;
+            record.color_temperature = discovered->color_temperature;
+            record.rgbw = discovered->rgbw;
+            record.groups_mask = discovered->groups_mask;
+            record.scenes_mask = discovered->scenes_mask;
+            err = nvs_set_blob(handle, key, &record, sizeof(record));
+            if (err == ESP_OK) err = nvs_commit(handle);
+        }
+    }
+    nvs_close(handle);
+    return err;
+}
+
+DaliScanReply scan_query(void *, uint8_t address, uint8_t opcode, uint8_t *reply, bool dt8)
+{
+    const esp_err_t err = dali_sniffer_query(address, opcode, reply, dt8);
+    if (err == ESP_OK) return DaliScanReply::Ok;
+    if (err == ESP_ERR_NOT_FOUND) return DaliScanReply::Missing;
+    return DaliScanReply::Error;
+}
+
+void scan_task(void *)
+{
+    const char *error = nullptr;
+    const esp_err_t begin = dali_sniffer_begin_scan();
+    if (begin != ESP_OK) error = "DALI bus is busy or unavailable. Try Scan again.";
+    for (uint8_t address = 0; error == nullptr && address < 64; ++address) {
+        bool existing = false;
+        if (scan_store(address, nullptr, &existing) != ESP_OK) {
+            error = "Failed to read device storage.";
+            break;
+        }
+        dali_scan_device_t device = {};
+        const auto result = dali_scan_probe(address, existing, scan_query, nullptr, &device);
+        bool added = false;
+        if (result == DaliScanResult::Error) {
+            error = "DALI communication failed or another controller interrupted the scan. Try again.";
+        } else if (result == DaliScanResult::Found && !existing) {
+            if (scan_store(address, &device, &existing) != ESP_OK) {
+                error = "Failed to save discovered device.";
+            } else {
+                added = !existing;
+            }
+        }
+        const std::lock_guard<std::mutex> lock(s_scan_mutex);
+        s_scan.checked = address + 1;
+        if (result == DaliScanResult::Found || result == DaliScanResult::Incomplete) ++s_scan.found;
+        if (result == DaliScanResult::Incomplete) ++s_scan.incomplete;
+        if (result == DaliScanResult::Found && existing) ++s_scan.existing;
+        if (added) ++s_scan.added;
+    }
+    if (begin == ESP_OK) dali_sniffer_end_scan();
+    {
+        const std::lock_guard<std::mutex> lock(s_scan_mutex);
+        s_scan.error = error;
+        s_scan.running = false;
+    }
+    vTaskDelete(nullptr);
+}
+
 }  // namespace
 
 esp_err_t devices_api_get_handler(httpd_req_t *req)
@@ -381,6 +482,7 @@ esp_err_t devices_api_get_handler(httpd_req_t *req)
 
 esp_err_t devices_api_post_handler(httpd_req_t *req)
 {
+    const std::lock_guard<std::mutex> lock(s_storage_mutex);
     // POST /api/devices
     // Создает новое устройство. Адрес должен быть свободен, иначе возвращаем
     // 409 Conflict, чтобы frontend мог показать понятное сообщение.
@@ -452,6 +554,7 @@ esp_err_t devices_api_post_handler(httpd_req_t *req)
 
 esp_err_t devices_api_put_handler(httpd_req_t *req)
 {
+    const std::lock_guard<std::mutex> lock(s_storage_mutex);
     // PUT /api/devices/<address>
     // Обновляет существующее устройство. Адрес менять не разрешаем: он является
     // частью URI и ключом NVS. Если нужно "сменить адрес", проще удалить старое
@@ -532,6 +635,7 @@ esp_err_t devices_api_put_handler(httpd_req_t *req)
 
 esp_err_t devices_api_delete_handler(httpd_req_t *req)
 {
+    const std::lock_guard<std::mutex> lock(s_storage_mutex);
     // DELETE /api/devices/<address>
     // Удаляет существующее устройство из NVS. Успешный ответ без тела:
     // 204 No Content.
@@ -654,6 +758,7 @@ esp_err_t devices_api_update_device_status(uint8_t address,
                                            devices_api_device_status_t status,
                                            devices_api_device_status_t *previous_status)
 {
+    const std::lock_guard<std::mutex> lock(s_storage_mutex);
     if (address > 63 || status > DEVICES_API_DEVICE_STATUS_FAILURE) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -769,4 +874,46 @@ esp_err_t devices_api_find_rgbw_devices(const char *address_kind,
                                       matches,
                                       max_matches,
                                       match_count);
+}
+
+
+esp_err_t devices_api_scan_post_handler(httpd_req_t *req)
+{
+    const std::lock_guard<std::mutex> lock(s_scan_mutex);
+    if (s_scan.running) return send_json_error(req, "409 Conflict", "Scan is already running");
+    s_scan = {};
+    s_scan.running = true;
+    s_scan.started = true;
+    if (xTaskCreate(scan_task, "dali_scan", 4096, nullptr, 5, nullptr) != pdPASS) {
+        s_scan.running = false;
+        s_scan.error = "Failed to start scan.";
+        return send_json_error(req, "503 Service Unavailable", s_scan.error);
+    }
+    return send_json_text(req, "202 Accepted", "{\"running\":true}");
+}
+
+esp_err_t devices_api_scan_get_handler(httpd_req_t *req)
+{
+    ScanState state;
+    {
+        const std::lock_guard<std::mutex> lock(s_scan_mutex);
+        state = s_scan;
+    }
+    cJSON *root = cJSON_CreateObject();
+    if (root == nullptr) return ESP_ERR_NO_MEM;
+    cJSON_AddBoolToObject(root, "running", state.running);
+    cJSON_AddBoolToObject(root, "started", state.started);
+    cJSON_AddNumberToObject(root, "checked", state.checked);
+    cJSON_AddNumberToObject(root, "total", 64);
+    cJSON_AddNumberToObject(root, "found", state.found);
+    cJSON_AddNumberToObject(root, "added", state.added);
+    cJSON_AddNumberToObject(root, "existing", state.existing);
+    cJSON_AddNumberToObject(root, "incomplete", state.incomplete);
+    if (state.error != nullptr) cJSON_AddStringToObject(root, "error", state.error);
+    char *payload = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (payload == nullptr) return ESP_ERR_NO_MEM;
+    const esp_err_t err = send_json_text(req, nullptr, payload);
+    cJSON_free(payload);
+    return err;
 }
